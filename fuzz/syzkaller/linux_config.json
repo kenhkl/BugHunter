@@ -1,0 +1,36 @@
+{
+  "target": "linux/amd64",
+  "http": "0.0.0.0:56741",
+  "workdir": "/workdir",
+  "kernel_obj": "/linux",
+  "image": "/linux-image/bullseye.img",
+  "sshkey": "/ssh/id_rsa",
+  "syzkaller": "/syzkaller",
+  "procs": 8,
+  "type": "qemu",
+  "vm": {
+    "count": 4,
+    "kernel": "/linux/arch/x86/boot/bzImage",
+    "cpu": 2,
+    "mem": 2048
+  },
+  "cover": true,
+  "sandbox": "setuid",
+  "enable_syscalls": [
+    "syz_execveat",
+    "syz_open_dev",
+    "syz_mount_image",
+    "syz_read_part_table"
+  ],
+  "disable_syscalls": [
+    "syz_fuse_handle_req",
+    "syz_kvm_setup_cpu"
+  ],
+  "suppressions": [
+    "do_SAK",
+    "do_exit",
+    "do_group_exit",
+    "__x64_sys_exit",
+    "__x64_sys_exit_group"
+  ]
+}
