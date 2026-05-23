@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
 from app.core.database import init_db, engine
-from app.api import tasks, crashes, reports, ws
+from app.api import tasks, crashes, reports, ws, phase2
 
 settings = get_settings()
 
@@ -39,6 +39,7 @@ app.include_router(tasks.router)
 app.include_router(crashes.router)
 app.include_router(reports.router)
 app.include_router(ws.router)
+app.include_router(phase2.router)
 
 
 @app.get("/api/health")

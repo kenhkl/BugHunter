@@ -43,9 +43,17 @@ class Settings(BaseSettings):
     fuzz_default_duration_hours: int = 6
     syzkaller_path: str = "/opt/syzkaller"
 
+    # Fuzzing - Phase 2
+    aflpp_path: str = "/opt/AFLplusplus"
+    dynamorio_path: str = "/opt/dynamorio"
+
     # VM
     libvirt_uri: str = "qemu:///system"
     vm_base_image_dir: str = "/var/lib/bughunter/images"
+
+    # RAG / Vector DB - Phase 2
+    milvus_uri: str = "http://localhost:19530"
+    nvd_api_key: str = ""
 
     # CORS
     cors_origins: str = "http://localhost:5173,http://localhost:3000"

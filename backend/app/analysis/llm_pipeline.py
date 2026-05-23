@@ -9,6 +9,15 @@ from app.analysis.exploit_eval import exploit_evaluator
 settings = get_settings()
 
 
+def _get_rag_context(crash: dict) -> str:
+    """获取 RAG 检索上下文（延迟导入避免循环依赖）"""
+    try:
+        from app.analysis.rag import rag_retriever
+        return rag_retriever.get_context_for_crash(crash)
+    except Exception:
+        return ""
+
+
 class LLMAnalysisPipeline:
     """AI 分析管线：分类 → 根因 → 评分 → 修复建议"""
 
@@ -19,7 +28,7 @@ class LLMAnalysisPipeline:
         """对单个崩溃执行完整 AI 分析管线"""
         result = {
             "crash_id": crash.get("crash_id", ""),
-            "pipeline_version": "1.0",
+            "pipeline_version": "2.0",
         }
 
         # Stage 1: 启发式预过滤
@@ -31,6 +40,11 @@ class LLMAnalysisPipeline:
             result["exploitability_score"] = 0.0
             result["skip_reason"] = heuristic_reason
             return result
+
+        # Stage 1.5: RAG 检索相似漏洞上下文
+        rag_context = _get_rag_context(crash)
+        if rag_context and not similar_cves:
+            similar_cves = [rag_context]
 
         # Stage 2: LLM 分类
         triage_result = llm_triage.classify(crash, similar_cves)
