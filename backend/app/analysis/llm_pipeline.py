@@ -18,6 +18,20 @@ def _get_rag_context(crash: dict) -> str:
         return ""
 
 
+def _get_ghidra_context(crash: dict) -> str:
+    """获取 Ghidra 反编译上下文（Phase 3）"""
+    try:
+        from app.analysis.ghidra import ghidra_headless
+        binary_path = crash.get("binary_path", "")
+        if binary_path and ghidra_headless.is_available():
+            result = ghidra_headless.decompile_for_crash(binary_path, crash.get("crash_address", ""))
+            if result.get("success"):
+                return ghidra_headless.get_decompiled_context(result.get("task_id", ""))
+    except Exception:
+        pass
+    return ""
+
+
 class LLMAnalysisPipeline:
     """AI 分析管线：分类 → 根因 → 评分 → 修复建议"""
 
@@ -28,7 +42,7 @@ class LLMAnalysisPipeline:
         """对单个崩溃执行完整 AI 分析管线"""
         result = {
             "crash_id": crash.get("crash_id", ""),
-            "pipeline_version": "2.0",
+            "pipeline_version": "3.0",
         }
 
         # Stage 1: 启发式预过滤
@@ -45,6 +59,11 @@ class LLMAnalysisPipeline:
         rag_context = _get_rag_context(crash)
         if rag_context and not similar_cves:
             similar_cves = [rag_context]
+
+        # Stage 1.6: Ghidra 反编译上下文 (Phase 3)
+        ghidra_context = _get_ghidra_context(crash)
+        if ghidra_context:
+            result["ghidra_decompiled"] = True
 
         # Stage 2: LLM 分类
         triage_result = llm_triage.classify(crash, similar_cves)
@@ -70,6 +89,20 @@ class LLMAnalysisPipeline:
             result["fix_suggestion"] = await self._generate_fix_suggestion(
                 crash, triage_result
             )
+
+        # Stage 6: PoC 自动生成 (Phase 3, 仅对高可利用性漏洞)
+        if triage_result.get("exploitability_score", 0) >= 7:
+            try:
+                from app.analysis.poc_generator import poc_generator
+                poc_result = poc_generator.generate(crash, result)
+                result["poc"] = {
+                    "poc_id": poc_result.poc_id,
+                    "code": poc_result.code[:2000],
+                    "confidence": poc_result.confidence,
+                    "type": poc_result.poc_type.value,
+                }
+            except Exception:
+                pass
 
         return result
 

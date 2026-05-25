@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     milvus_uri: str = "http://localhost:19530"
     nvd_api_key: str = ""
 
+    # Binary Analysis - Phase 3
+    ghidra_path: str = "/opt/ghidra"
+    ghidra_scripts_dir: str = ""
+
     # CORS
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
