@@ -1,13 +1,57 @@
-"""syzkaller 封装管理"""
+"""syzkaller 封装管理 - 支持 Linux/Windows/macOS"""
 import os
 import subprocess
 import signal
 import json
 import time
 from typing import Optional
+from dataclasses import dataclass, field
 from app.core.config import get_settings
 
 settings = get_settings()
+
+
+@dataclass
+class SyzkallerConfig:
+    """syzkaller 配置"""
+    target_os: str = "linux"
+    target_arch: str = "amd64"
+    vm_count: int = 4
+    workdir: str = ""
+    http_port: int = 56741
+    enable_cover: bool = True
+    enable_sandbox: bool = True
+    procs: int = 4
+    slow_threshold: int = 1000
+    fault_wait: int = 10
+    use_intel_pt: bool = False
+
+
+# Windows/macOS syzkaller 配置模板
+OS_CONFIGS = {
+    "linux": {
+        "target": "linux/amd64",
+        "type": "qemu",
+        "kernel": "",
+        "image": "",
+        "cmdline": "",
+    },
+    "windows": {
+        "target": "windows/amd64",
+        "type": "qemu",
+        "kernel": "",
+        "image": "",
+        "cmdline": "",
+        "ignores": ["verifier"],
+    },
+    "darwin": {
+        "target": "darwin/amd64",
+        "type": "qemu",
+        "kernel": "",
+        "image": "",
+        "cmdline": "",
+    },
+}
 
 
 class SyzkallerManager:
@@ -15,42 +59,73 @@ class SyzkallerManager:
 
     def __init__(self):
         self.bin_path = os.path.join(settings.syzkaller_path, "bin", "syz-manager")
-        self.config_template = os.path.join(
-            os.path.dirname(__file__), "..", "..", "..", "fuzz", "syzkaller", "linux_config.json"
-        )
         self.processes: dict[str, subprocess.Popen] = {}
+        self.configs: dict[str, SyzkallerConfig] = {}
 
-    def generate_config(self, task_id: str, vm_count: int = 4, workdir: str = None) -> str:
+    def generate_config(self, task_id: str, config: SyzkallerConfig = None,
+                        vm_count: int = None, workdir: str = None) -> str:
         """根据任务参数生成 syzkaller 配置文件"""
-        if not os.path.exists(self.config_template):
-            return ""
+        # Handle backward compatibility: if config is an int, treat it as vm_count
+        if isinstance(config, int):
+            vm_count = config
+            config = None
 
-        with open(self.config_template) as f:
-            cfg = json.load(f)
-
+        cfg = config or SyzkallerConfig()
+        if vm_count is not None:
+            cfg.vm_count = vm_count
         wd = workdir or os.path.join("/tmp", f"syzkaller-{task_id}")
-        cfg["workdir"] = wd
-        cfg["vm"]["count"] = vm_count
-        cfg["http"] = f"0.0.0.0:{56741 + hash(task_id) % 100}"
+        os.makedirs(wd, exist_ok=True)
+
+        # Get OS-specific config template
+        os_config = OS_CONFIGS.get(cfg.target_os, OS_CONFIGS["linux"])
+
+        syz_config = {
+            "target": os_config["target"],
+            "http": f"0.0.0.0:{cfg.http_port + hash(task_id) % 100}",
+            "workdir": wd,
+            "cover": cfg.enable_cover,
+            "procs": cfg.procs,
+            "type": os_config["type"],
+            "vm": {
+                "count": cfg.vm_count,
+                "kernel": os_config.get("kernel", ""),
+                "image": os_config.get("image", ""),
+                "cmdline": os_config.get("cmdline", ""),
+            },
+            "enable_syscalls": self._get_syscalls_for_os(cfg.target_os),
+            "sandbox": "none" if cfg.target_os != "linux" else ("namespace" if cfg.enable_sandbox else "none"),
+        }
+
+        # Add Intel PT coverage if requested
+        if cfg.use_intel_pt:
+            syz_config["cover"] = True
+            syz_config["type"] = "qemu"
+            syz_config["vm"]["qemu_args"] = "-enable-kvm -cpu host,+pt"
 
         config_path = os.path.join(wd, "config.json")
-        os.makedirs(wd, exist_ok=True)
         with open(config_path, "w") as f:
-            json.dump(cfg, f, indent=2)
+            json.dump(syz_config, f, indent=2)
 
+        self.configs[task_id] = cfg
         return config_path
 
-    def start(
-        self,
-        task_id: str,
-        vm_count: int = 4,
-        workdir: str = None,
-    ) -> dict:
+    def _get_syscalls_for_os(self, target_os: str) -> list[str]:
+        """获取目标 OS 的 syscall 列表"""
+        if target_os == "windows":
+            return ["NtCreateFile", "NtReadFile", "NtWriteFile", "NtDeviceIoControlFile",
+                    "NtCreateSection", "NtMapViewOfSection"]
+        elif target_os == "darwin":
+            return ["open", "read", "write", "ioctl", "mmap", "fcntl"]
+        else:
+            return []  # Use default
+
+    def start(self, task_id: str, config: SyzkallerConfig = None,
+              workdir: str = None) -> dict:
         """启动 syzkaller 进程"""
         if task_id in self.processes:
             return {"success": False, "error": "Task already running"}
 
-        config_path = self.generate_config(task_id, vm_count, workdir)
+        config_path = self.generate_config(task_id, config, workdir)
         if not config_path:
             return {"success": False, "error": "Config generation failed"}
 
@@ -116,6 +191,38 @@ class SyzkallerManager:
             return data.get("coverage_percent")
         except Exception:
             return None
+
+    def get_supported_os(self) -> list[str]:
+        """获取支持的操作系统列表"""
+        return list(OS_CONFIGS.keys())
+
+    def get_crashes(self, task_id: str) -> list[dict]:
+        """读取 syzkaller 发现的崩溃"""
+        workdir = os.path.join("/tmp", f"syzkaller-{task_id}")
+        crash_dir = os.path.join(workdir, "crashes")
+        crashes = []
+
+        if not os.path.isdir(crash_dir):
+            return crashes
+
+        for crash_id in os.listdir(crash_dir):
+            crash_path = os.path.join(crash_dir, crash_id)
+            if not os.path.isdir(crash_path):
+                continue
+
+            desc_file = os.path.join(crash_path, "description")
+            desc = ""
+            if os.path.isfile(desc_file):
+                with open(desc_file) as f:
+                    desc = f.read().strip()
+
+            crashes.append({
+                "crash_id": crash_id,
+                "description": desc,
+                "path": crash_path,
+            })
+
+        return crashes
 
 
 # 全局单例

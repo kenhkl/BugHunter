@@ -1,0 +1,26 @@
+{
+  "input_dir": "./seeds",
+  "output_dir": "./findings",
+  "timeout": 1000,
+  "memory_limit": 512,
+  "dictionary": null,
+  "env_vars": {
+    "AFL_MAP_SIZE": "65536",
+    "AFL_SKIP_CPUFREQ": "1",
+    "AFL_NO_UI": "1"
+  },
+  "qemu_mode": false,
+  "cmplog": true,
+  "use_mutator": true,
+  "parallel_instances": 1,
+  "target_binary": "",
+  "target_args": "@@",
+  "custom_mutator": null,
+  "custom_mutator_lib": null,
+  "frida_mode": false,
+  "nyx_mode": false,
+  "persistent_mode": false,
+  "defer_forkserver": false,
+  "power_schedule": "fast",
+  "comment": "BugHunter default AFL++ config"
+}

@@ -37,6 +37,23 @@ async def get_db() -> AsyncSession:
 
 
 async def init_db():
-    """创建所有数据库表"""
+    """创建所有数据库表并启用 TimescaleDB hypertable"""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+        # Enable TimescaleDB extension and create hypertables
+        try:
+            await conn.execute(
+                __import__("sqlalchemy").text(
+                    "CREATE EXTENSION IF NOT EXISTS timescaledb"
+                )
+            )
+            # Convert crashes table to hypertable for time-series queries
+            await conn.execute(
+                __import__("sqlalchemy").text(
+                    "SELECT create_hypertable('crashes', 'created_at', if_not_exists => true)"
+                )
+            )
+        except Exception:
+            # TimescaleDB not available - continue without hypertables
+            pass

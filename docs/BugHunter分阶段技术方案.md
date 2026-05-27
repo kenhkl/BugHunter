@@ -198,18 +198,38 @@ BugHunter/
     └── BugHunter分阶段技术方案.md                  # 本文档
 ```
 
-### Phase 2/3 扩展目录（Phase 1 预留扩展点）
+### Phase 2/3 扩展目录
 
 ```
 BugHunter/                          # Phase 2/3 新增
 ├── backend/app/
+│   ├── api/
+│   │   ├── phase2.py              # [Phase 2] 27 个 REST 接口
+│   │   └── phase3.py              # [Phase 3] 25 个 REST 接口
 │   ├── fuzz/
-│   │   └── dynamorio.py           # [Phase 2] DynamoRIO 封装
+│   │   ├── dynamorio.py           # [Phase 2] DynamoRIO 封装
+│   │   ├── aflpp.py               # [Phase 2] AFL++ 生命周期管理
+│   │   ├── diff_test.py           # [Phase 2] 差分测试模块
+│   │   ├── intel_pt.py            # [Phase 3] Intel PT 硬件覆盖率
+│   │   └── arm64.py               # [Phase 3] ARM64 架构支持
 │   ├── analysis/
-│   │   ├── angr_bridge.py         # [Phase 3] Angr 符号执行桥接
-│   │   └── ghidra.py              # [Phase 3] Ghidra Headless 反编译
-│   └── fuzz/
-│       └── diff_test.py           # [Phase 2] 差分测试模块
+│   │   ├── angr_bridge.py         # [Phase 3] angr 符号执行桥接
+│   │   ├── ghidra.py              # [Phase 3] Ghidra Headless 反编译
+│   │   ├── poc_generator.py       # [Phase 3] PoC 自动生成器
+│   │   ├── rag.py                 # [Phase 2] RAG 语义检索
+│   │   └── cve_crawler.py         # [Phase 2] CVE 数据爬取
+│   └── fuzz/aflpp/
+│       └── default_config.json    # [Phase 2] AFL++ 默认配置
+├── frontend/src/components/
+│   ├── CrashCard.tsx              # 崩溃卡片组件
+│   ├── CrashList.tsx              # 崩溃列表组件
+│   ├── ReportView.tsx             # 报告预览组件
+│   └── TaskControl.tsx            # 任务控制组件
+├── scripts/
+│   └── init_timescale.sql         # TimescaleDB 初始化脚本
+└── tests/
+    ├── test_phase2.py             # [Phase 2] 58 个测试用例
+    └── test_phase3.py             # [Phase 3] 65 个测试用例
 ```
 
 ---
