@@ -225,6 +225,38 @@ async def test_phase3_poc_python(client):
     print(f"  PoC python: {len(data['code'])} chars")
 
 
+# ===== OS 注册表 API =====
+
+@pytest.mark.asyncio
+async def test_os_presets(client):
+    r = await client.get("/api/tasks/os/presets")
+    assert r.status_code == 200
+    data = r.json()
+    assert "presets" in data
+    presets = data["presets"]
+    assert len(presets) >= 10
+    # 验证包含各类 OS
+    os_ids = [p["os_id"] for p in presets]
+    assert "linux_6.1" in os_ids
+    assert "windows_10" in os_ids
+    assert "macos_14" in os_ids
+    assert "openeuler_24.03" in os_ids
+    print(f"  OS presets: {len(presets)} presets")
+
+@pytest.mark.asyncio
+async def test_os_register_custom(client):
+    r = await client.post("/api/tasks/os/register", json={
+        "os_id": "custom_test_os",
+        "display_name": "Custom Test OS",
+        "family": "linux",
+        "image_path": "/tmp/test.qcow2",
+    })
+    assert r.status_code == 200
+    data = r.json()
+    assert data["os_id"] == "custom_test_os"
+    print(f"  Registered custom OS: {data['os_id']}")
+
+
 # ===== API 文档 =====
 
 @pytest.mark.asyncio
@@ -242,6 +274,7 @@ async def test_openapi_schema(client):
         "/api/tasks",
         "/api/crashes",
         "/api/reports",
+        "/api/tasks/os/presets",
         "/api/phase2/status",
         "/api/phase2/rag/stats",
         "/api/phase2/diff-test/results",

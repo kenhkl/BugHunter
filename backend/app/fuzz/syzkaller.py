@@ -1,4 +1,4 @@
-"""syzkaller 封装管理 - 支持 Linux/Windows/macOS"""
+"""syzkaller 封装管理 - 支持任意 OS（Linux/Windows/macOS/openEuler/自定义）"""
 import os
 import subprocess
 import signal
@@ -25,9 +25,27 @@ class SyzkallerConfig:
     slow_threshold: int = 1000
     fault_wait: int = 10
     use_intel_pt: bool = False
+    image_path: str = ""
+    kernel_path: str = ""
 
 
-# Windows/macOS syzkaller 配置模板
+def _normalize_os_key(target_os: str) -> str:
+    """将带版本号的 OS 标识映射到 syzkaller OS_CONFIGS 的 key
+
+    'linux_6.1' -> 'linux', 'openeuler_24.03' -> 'linux',
+    'windows_11' -> 'windows', 'macos_14' -> 'darwin'
+    """
+    os_lower = target_os.lower()
+    if os_lower.startswith("linux") or os_lower.startswith("openeuler"):
+        return "linux"
+    if os_lower.startswith("windows") or os_lower.startswith("win"):
+        return "windows"
+    if os_lower.startswith("darwin") or os_lower.startswith("macos"):
+        return "darwin"
+    return "linux"
+
+
+# OS syzkaller 配置模板
 OS_CONFIGS = {
     "linux": {
         "target": "linux/amd64",
@@ -63,7 +81,8 @@ class SyzkallerManager:
         self.configs: dict[str, SyzkallerConfig] = {}
 
     def generate_config(self, task_id: str, config: SyzkallerConfig = None,
-                        vm_count: int = None, workdir: str = None) -> str:
+                        vm_count: int = None, workdir: str = None,
+                        image_path: str = None, kernel_path: str = None) -> str:
         """根据任务参数生成 syzkaller 配置文件"""
         # Handle backward compatibility: if config is an int, treat it as vm_count
         if isinstance(config, int):
@@ -73,11 +92,17 @@ class SyzkallerManager:
         cfg = config or SyzkallerConfig()
         if vm_count is not None:
             cfg.vm_count = vm_count
+        if image_path:
+            cfg.image_path = image_path
+        if kernel_path:
+            cfg.kernel_path = kernel_path
+
         wd = workdir or os.path.join("/tmp", f"syzkaller-{task_id}")
         os.makedirs(wd, exist_ok=True)
 
-        # Get OS-specific config template
-        os_config = OS_CONFIGS.get(cfg.target_os, OS_CONFIGS["linux"])
+        # 使用 normalize 函数桥接命名差异
+        os_key = _normalize_os_key(cfg.target_os)
+        os_config = OS_CONFIGS.get(os_key, OS_CONFIGS["linux"])
 
         syz_config = {
             "target": os_config["target"],
@@ -88,12 +113,12 @@ class SyzkallerManager:
             "type": os_config["type"],
             "vm": {
                 "count": cfg.vm_count,
-                "kernel": os_config.get("kernel", ""),
-                "image": os_config.get("image", ""),
+                "kernel": cfg.kernel_path or os_config.get("kernel", ""),
+                "image": cfg.image_path or os_config.get("image", ""),
                 "cmdline": os_config.get("cmdline", ""),
             },
             "enable_syscalls": self._get_syscalls_for_os(cfg.target_os),
-            "sandbox": "none" if cfg.target_os != "linux" else ("namespace" if cfg.enable_sandbox else "none"),
+            "sandbox": "none" if os_key != "linux" else ("namespace" if cfg.enable_sandbox else "none"),
         }
 
         # Add Intel PT coverage if requested

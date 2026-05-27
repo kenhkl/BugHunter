@@ -48,15 +48,33 @@ class Harness:
                 "scopes": scopes,
             }
 
-            # 异步发送 Celery 任务
+            # 根据 OS 和 scope 选择 Fuzz 引擎
+            from app.core.os_registry import get_os_config, select_engine
+            os_config = get_os_config(task.target_os)
+            engine = task.fuzz_engine or select_engine(
+                task.target_os, scopes[0] if scopes else "kernel_driver"
+            )
+
+            # 引擎 → Celery task 映射
+            task_name_map = {
+                "syzkaller": "fuzz.run_syzkaller",
+                "aflpp": "fuzz.run_aflpp",
+                "dynamorio": "fuzz.run_dynamorio",
+            }
+            celery_task_name = task_name_map.get(engine, "fuzz.run_syzkaller")
+
             celery_app.send_task(
-                "fuzz.run_syzkaller",
+                celery_task_name,
                 args=[task_id, {
                     "target_os": task.target_os,
+                    "target_family": task.target_family or os_config.family,
                     "kernel_version": task.target_kernel_version,
                     "scopes": scopes,
                     "duration_hours": task.duration_hours,
                     "vm_ids": vm_ids,
+                    "image_path": task.image_path or os_config.image_path,
+                    "image_format": task.image_format or os_config.image_format,
+                    "fuzz_engine": engine,
                 }],
                 task_id=f"fuzz-{task_id}",
             )

@@ -9,6 +9,7 @@ const api = axios.create({
 export interface Task {
   id: string;
   target_os: string;
+  target_family: string | null;
   target_kernel_version: string | null;
   scopes: string | null;
   duration_hours: number;
@@ -17,6 +18,9 @@ export interface Task {
   crash_count: number;
   coverage_percent: number | null;
   error_message: string | null;
+  image_path: string | null;
+  image_format: string | null;
+  fuzz_engine: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -102,10 +106,14 @@ export interface StatsResponse {
 // Tasks
 export const createTask = (data: {
   target_os: string;
+  target_family?: string;
   target_kernel_version?: string;
   scopes: string[];
   duration_hours: number;
   vm_count: number;
+  image_path?: string;
+  image_format?: string;
+  fuzz_engine?: string;
 }) => api.post<Task>("/tasks", data);
 
 export const listTasks = (params?: { status?: string; limit?: number; offset?: number }) =>
@@ -152,3 +160,31 @@ export const getStats = () => api.get<StatsResponse>("/stats");
 
 // Health
 export const healthCheck = () => api.get("/health");
+
+// OS Presets
+export interface OSInfo {
+  os_id: string;
+  display_name: string;
+  family: string;
+  has_image: boolean;
+}
+
+export interface OSListResponse {
+  presets: OSInfo[];
+  custom_count: number;
+}
+
+export const listOSPresets = () => api.get<OSListResponse>("/tasks/os/presets");
+
+export const registerCustomOS = (data: {
+  os_id: string;
+  display_name?: string;
+  family?: string;
+  image_path?: string;
+  kernel_path?: string;
+  image_format?: string;
+  arch?: string;
+}) => api.post("/tasks/os/register", data);
+
+export const setOSImage = (os_id: string, image_path: string) =>
+  api.post(`/tasks/os/set-image?os_id=${encodeURIComponent(os_id)}&image_path=${encodeURIComponent(image_path)}`);

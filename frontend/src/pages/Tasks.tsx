@@ -23,10 +23,13 @@ export default function Tasks() {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({
     target_os: "linux_6.1",
+    target_family: "linux",
     target_kernel_version: "",
     scopes: ["kernel_driver"],
     duration_hours: 6,
     vm_count: 4,
+    image_path: "",
+    image_format: "",
   });
   const [expandedTask, setExpandedTask] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("");

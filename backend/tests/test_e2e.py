@@ -145,6 +145,72 @@ RBX: ffff888000000001
         assert settings.app_version == "0.1.0"
 
 
+class TestOSRegistry:
+    """OS 注册表测试"""
+
+    def test_resolve_family_linux(self):
+        from app.core.os_registry import resolve_family
+        assert resolve_family("linux_6.1") == "linux"
+        assert resolve_family("openeuler_24.03") == "linux"
+        assert resolve_family("linux_custom") == "linux"
+
+    def test_resolve_family_windows(self):
+        from app.core.os_registry import resolve_family
+        assert resolve_family("windows_10") == "windows"
+        assert resolve_family("windows_server_2022") == "windows"
+        assert resolve_family("win7") == "windows"
+
+    def test_resolve_family_darwin(self):
+        from app.core.os_registry import resolve_family
+        assert resolve_family("macos_14") == "darwin"
+        assert resolve_family("darwin_23") == "darwin"
+
+    def test_resolve_family_other(self):
+        from app.core.os_registry import resolve_family
+        assert resolve_family("freebsd_14") == "other"
+        assert resolve_family("rtos_custom") == "other"
+
+    def test_get_os_config_preset(self):
+        from app.core.os_registry import get_os_config
+        cfg = get_os_config("linux_6.1")
+        assert cfg.family == "linux"
+        assert cfg.default_engine == "syzkaller"
+        assert cfg.syzkaller_target == "linux/amd64"
+
+    def test_get_os_config_custom(self):
+        from app.core.os_registry import get_os_config
+        cfg = get_os_config("linux_custom_99")
+        assert cfg.family == "linux"
+        assert cfg.os_id == "linux_custom_99"
+
+    def test_select_engine_kernel(self):
+        from app.core.os_registry import select_engine
+        assert select_engine("linux_6.1", "kernel_driver") == "syzkaller"
+        assert select_engine("windows_10", "kernel_driver") == "syzkaller"
+        assert select_engine("linux_6.1", "network_stack") == "syzkaller"
+
+    def test_select_engine_userspace(self):
+        from app.core.os_registry import select_engine
+        assert select_engine("linux_6.1", "system_service") == "aflpp"
+        assert select_engine("windows_10", "system_service") == "dynamorio"
+        assert select_engine("macos_14", "system_service") == "aflpp"
+
+    def test_register_custom_os(self):
+        from app.core.os_registry import register_custom_os
+        preset = register_custom_os(
+            "euleros_dev", display_name="EulerOS Dev Build",
+            family="linux", image_path="/images/euleros.qcow2",
+        )
+        assert preset.os_id == "euleros_dev"
+        assert preset.family == "linux"
+        assert preset.image_path == "/images/euleros.qcow2"
+
+    def test_list_presets_count(self):
+        from app.core.os_registry import list_presets
+        presets = list_presets()
+        assert len(presets) == 10  # 3 linux + 2 openeuler + 3 windows + 2 macos
+
+
 class TestVerificationCriteria:
     """验收标准测试"""
 

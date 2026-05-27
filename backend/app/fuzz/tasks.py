@@ -27,7 +27,7 @@ def run_aflpp_task(self, task_id: str, config: dict):
     self.update_state(state="PROGRESS", meta={"step": "launching"})
 
     afl_config = AFLppConfig(
-        target_binary=config["target_binary"],
+        target_binary=config.get("target_binary", ""),
         input_dir=config.get("input_dir", "/tmp/afl-input"),
         output_dir=config.get("output_dir", "/tmp/afl-output"),
         args=config.get("args", []),
@@ -38,6 +38,25 @@ def run_aflpp_task(self, task_id: str, config: dict):
     )
 
     result = aflpp_manager.start(task_id, afl_config)
+    return result
+
+
+@celery_app.task(bind=True, name="fuzz.run_dynamorio")
+def run_dynamorio_task(self, task_id: str, config: dict):
+    """启动 DynamoRIO Fuzz 任务"""
+    from app.fuzz.dynamorio import dynamorio_manager, DynamoRIOConfig
+
+    self.update_state(state="PROGRESS", meta={"step": "launching"})
+
+    dr_config = DynamoRIOConfig(
+        target_binary=config.get("target_binary", ""),
+        args=config.get("args", []),
+        output_dir=config.get("output_dir", f"/tmp/drcov-{task_id}"),
+        arch=config.get("arch", "x86_64"),
+        timeout=config.get("timeout", 5000),
+    )
+
+    result = dynamorio_manager.start(task_id, dr_config)
     return result
 
 
