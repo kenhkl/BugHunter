@@ -1,10 +1,21 @@
 """崩溃数据模型"""
 import uuid
 from datetime import datetime
-from sqlalchemy import String, DateTime, Integer, Float, Text, Boolean
+from sqlalchemy import String, DateTime, Integer, Float, Text, Boolean, JSON, TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy.dialects.postgresql import JSONB
 from app.core.database import Base
+
+
+class JSONBCompat(TypeDecorator):
+    """兼容 PostgreSQL JSONB 和 SQLite JSON 的类型"""
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import JSONB
+            return dialect.type_descriptor(JSONB())
+        return dialect.type_descriptor(JSON())
 
 
 class Crash(Base):
@@ -17,11 +28,11 @@ class Crash(Base):
 
     # Stack
     crash_type: Mapped[str] = mapped_column(String(64), nullable=True)
-    stack_trace: Mapped[dict] = mapped_column(JSONB, default=list)
+    stack_trace: Mapped[dict] = mapped_column(JSONBCompat, default=list)
     stack_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
 
     # Registers & State
-    registers: Mapped[dict] = mapped_column(JSONB, default=dict)
+    registers: Mapped[dict] = mapped_column(JSONBCompat, default=dict)
     crash_address: Mapped[str] = mapped_column(String(32), nullable=True)
 
     # Classification
