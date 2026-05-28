@@ -1,22 +1,103 @@
 """Fuzz 任务 - Celery Workers"""
-from app.core.celery_app import celery_app
+import asyncio
 import time
+import uuid
+from datetime import datetime
+
+from celery.exceptions import SoftTimeLimitExceeded
+from app.core.celery_app import celery_app
 
 
 @celery_app.task(bind=True, name="fuzz.run_syzkaller")
 def run_syzkaller_task(self, task_id: str, config: dict):
-    """启动 syzkaller Fuzz 任务"""
+    """启动 syzkaller Fuzz 任务并持续监控崩溃"""
+    from app.fuzz.syzkaller import syzkaller_manager, SyzkallerConfig
+    from app.core.harness import harness
+
     self.update_state(state="PROGRESS", meta={"step": "launching"})
-    time.sleep(2)
-    return {"task_id": task_id, "status": "launched"}
+
+    # 构造 SyzkallerConfig
+    syz_config = SyzkallerConfig(
+        target_os=config.get("target_os", "linux"),
+        target_arch=config.get("target_arch", "amd64"),
+        vm_count=config.get("vm_count", config.get("vm_ids", [None])[0] and len(config.get("vm_ids", [])) or 4),
+        workdir=config.get("workdir", ""),
+        image_path=config.get("image_path", ""),
+        kernel_path=config.get("kernel_path", ""),
+    )
+
+    # 启动 syzkaller
+    result = syzkaller_manager.start(task_id, syz_config)
+    if not result.get("success"):
+        _update_task_failed(task_id, result.get("error", "syzkaller launch failed"))
+        return {"task_id": task_id, "status": "failed", "error": result.get("error")}
+
+    # 监控循环
+    known_crash_ids: set[str] = set()
+    poll_interval = 30  # 秒
+    elapsed = 0
+    duration_seconds = config.get("duration_hours", 6) * 3600
+
+    try:
+        while elapsed < duration_seconds:
+            time.sleep(poll_interval)
+            elapsed += poll_interval
+
+            # 检查 syzkaller 进程是否还在运行
+            status = syzkaller_manager.get_status(task_id)
+            if not status.get("running"):
+                break
+
+            # 检查任务是否被取消（从 DB 查询）
+            if _is_task_cancelled(task_id):
+                syzkaller_manager.stop(task_id)
+                return {"task_id": task_id, "status": "cancelled"}
+
+            # 收集新崩溃
+            crashes = syzkaller_manager.get_crashes(task_id)
+            for crash in crashes:
+                crash_id = crash.get("crash_id", "")
+                if crash_id not in known_crash_ids:
+                    known_crash_ids.add(crash_id)
+                    _report_crash(task_id, crash, config)
+
+            # 更新进度
+            coverage = syzkaller_manager.get_coverage(task_id)
+            self.update_state(
+                state="PROGRESS",
+                meta={
+                    "step": "running",
+                    "elapsed_seconds": elapsed,
+                    "crash_count": len(known_crash_ids),
+                    "coverage": coverage,
+                },
+            )
+
+            # 更新 DB 覆盖率
+            if coverage is not None:
+                _update_task_coverage(task_id, coverage)
+
+    except SoftTimeLimitExceeded:
+        syzkaller_manager.stop(task_id)
+        _update_task_failed(task_id, "Task exceeded time limit")
+        return {"task_id": task_id, "status": "timeout"}
+
+    # 正常结束
+    syzkaller_manager.stop(task_id)
+    _update_task_completed(task_id)
+    return {
+        "task_id": task_id,
+        "status": "completed",
+        "total_crashes": len(known_crash_ids),
+    }
 
 
 @celery_app.task(bind=True, name="fuzz.collect_coverage")
-def collect_coverage(self, vm_id: str):
+def collect_coverage(self, task_id: str):
     """收集覆盖率数据"""
-    self.update_state(state="PROGRESS", meta={"vm_id": vm_id})
-    time.sleep(1)
-    return {"vm_id": vm_id, "coverage": 0.0}
+    from app.fuzz.syzkaller import syzkaller_manager
+    coverage = syzkaller_manager.get_coverage(task_id)
+    return {"task_id": task_id, "coverage": coverage or 0.0}
 
 
 @celery_app.task(bind=True, name="fuzz.run_aflpp")
@@ -94,3 +175,137 @@ def collect_cve_data_task(self, max_cves: int = 500):
     self.update_state(state="PROGRESS", meta={"step": "collecting"})
     result = cve_pipeline.run_full_pipeline(max_cves=max_cves)
     return result
+
+
+# ---- 内部辅助函数 ----
+
+def _is_task_cancelled(task_id: str) -> bool:
+    """同步查询任务是否已取消"""
+    from sqlalchemy import select, create_engine
+    from sqlalchemy.orm import Session
+    from app.models.task import Task
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    engine = create_engine(settings.database_url_sync)
+    try:
+        with Session(engine) as db:
+            task = db.execute(select(Task).where(Task.id == task_id)).scalar_one_or_none()
+            return task is not None and task.status in ("cancelled", "failed")
+    except Exception:
+        return False
+    finally:
+        engine.dispose()
+
+
+def _update_task_failed(task_id: str, error_message: str):
+    """同步更新任务状态为 failed"""
+    from sqlalchemy import select, create_engine
+    from sqlalchemy.orm import Session
+    from app.models.task import Task
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    engine = create_engine(settings.database_url_sync)
+    try:
+        with Session(engine) as db:
+            task = db.execute(select(Task).where(Task.id == task_id)).scalar_one_or_none()
+            if task:
+                task.status = "failed"
+                task.error_message = error_message
+                task.finished_at = datetime.utcnow()
+                db.commit()
+    except Exception:
+        pass
+    finally:
+        engine.dispose()
+
+
+def _update_task_completed(task_id: str):
+    """同步更新任务状态为 completed"""
+    from sqlalchemy import select, create_engine
+    from sqlalchemy.orm import Session
+    from app.models.task import Task
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    engine = create_engine(settings.database_url_sync)
+    try:
+        with Session(engine) as db:
+            task = db.execute(select(Task).where(Task.id == task_id)).scalar_one_or_none()
+            if task:
+                task.status = "completed"
+                task.finished_at = datetime.utcnow()
+                db.commit()
+    except Exception:
+        pass
+    finally:
+        engine.dispose()
+
+
+def _update_task_coverage(task_id: str, coverage: float):
+    """同步更新任务覆盖率"""
+    from sqlalchemy import select, create_engine
+    from sqlalchemy.orm import Session
+    from app.models.task import Task
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    engine = create_engine(settings.database_url_sync)
+    try:
+        with Session(engine) as db:
+            task = db.execute(select(Task).where(Task.id == task_id)).scalar_one_or_none()
+            if task:
+                task.coverage_percent = coverage
+                db.commit()
+    except Exception:
+        pass
+    finally:
+        engine.dispose()
+
+
+def _report_crash(task_id: str, crash: dict, config: dict):
+    """上报崩溃到数据库"""
+    from sqlalchemy import select, create_engine
+    from sqlalchemy.orm import Session
+    from app.models.crash import Crash
+    from app.models.task import Task
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    engine = create_engine(settings.database_url_sync)
+    try:
+        with Session(engine) as db:
+            crash_id = crash.get("crash_id", str(uuid.uuid4())[:16])
+            db_crash = Crash(
+                id=crash_id,
+                task_id=task_id,
+                vm_id="syzkaller",
+                target_os=config.get("target_os", "linux"),
+                crash_type=crash.get("description", "unknown"),
+                stack_trace=[],
+                stack_hash=crash_id,
+                registers={},
+                severity="medium",
+            )
+            db.add(db_crash)
+
+            # 更新任务崩溃计数
+            task = db.execute(select(Task).where(Task.id == task_id)).scalar_one_or_none()
+            if task:
+                task.crash_count += 1
+
+            db.commit()
+    except Exception:
+        pass
+    finally:
+        engine.dispose()
+
+    # 触发 LLM 分类
+    try:
+        celery_app.send_task(
+            "crash.llm_classify_single",
+            args=[crash.get("crash_id", "")],
+        )
+    except Exception:
+        pass

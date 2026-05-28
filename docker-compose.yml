@@ -63,6 +63,10 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/2
       - MINIO_ENDPOINT=minio:9000
       - CORS_ORIGINS=http://localhost:5173,http://localhost:3000
+      # LLM 配置（按需设置）
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
     depends_on:
       postgres:
         condition: service_healthy
@@ -83,6 +87,14 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/1
       - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      # Fuzzing 配置
+      - SYZKALLER_PATH=${SYZKALLER_PATH:-/opt/syzkaller}
+      - LIBVIRT_URI=${LIBVIRT_URI:-qemu:///system}
+      - VM_BASE_IMAGE_DIR=${VM_BASE_IMAGE_DIR:-/var/lib/bughunter/images}
+      # LLM 配置
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
     depends_on:
       postgres:
         condition: service_healthy
@@ -90,8 +102,17 @@ services:
         condition: service_healthy
     volumes:
       - ./backend:/app
+      # VM 镜像目录
+      - vmimages:/var/lib/bughunter/images
+      # KVM 设备（硬件加速）
+      - /dev/kvm:/dev/kvm
+      # libvirt socket（VM 管理）
+      - /var/run/libvirt/libvirt-sock:/var/run/libvirt/libvirt-sock
+    devices:
+      - "/dev/kvm:/dev/kvm"
 
 volumes:
   pgdata:
   redisdata:
   miniodata:
+  vmimages:

@@ -26,8 +26,9 @@ class Settings(BaseSettings):
     minio_bucket: str = "bughunter"
     minio_secure: bool = False
 
-    # LLM - OpenAI
+    # LLM - OpenAI (兼容 MiMo 等 OpenAI 格式 API)
     openai_api_key: str = ""
+    openai_base_url: str = ""  # 自定义 API 端点，留空使用默认 OpenAI
     openai_model: str = "gpt-4o"
 
     # LLM - Anthropic

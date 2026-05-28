@@ -145,6 +145,62 @@ RBX: ffff888000000001
         assert settings.app_version == "0.1.0"
 
 
+class TestAgentCrashParsing:
+    """Agent 崩溃解析测试"""
+
+    def test_parse_full_kernel_panic(self):
+        """测试完整内核 panic 日志解析"""
+        import sys, os
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../agent"))
+        from agent import parse_crash_log, compute_stack_hash
+
+        log = """
+KASAN: use-after-free in do_sys_open+0x123/0x456
+Read of size 8 at addr ffff888000000000
+CPU: 0 PID: 1234 Comm: poc Not tainted 6.1.0
+Call Trace:
+ [<ffffffff81111111>] do_sys_open+0x123/0x456
+ [<ffffffff81222222>] __x64_sys_openat+0xabc/0xdef
+ [<ffffffff81000000>] do_syscall_64+0x12/0x34
+RIP: 0010:do_sys_open+0x123/0x456
+RAX: 0000000000000000
+RBX: ffff888000000001
+"""
+        crashes = parse_crash_log(log)
+        assert len(crashes) > 0
+        c = crashes[0]
+        assert c["crash_type"] == "use-after-free"
+        assert len(c["stack_trace"]) > 0
+        assert len(c["stack_hash"]) == 16
+        assert c["registers"] != {}
+
+    def test_compute_stack_hash_deterministic(self):
+        """测试栈哈希确定性"""
+        import sys, os
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../agent"))
+        from agent import compute_stack_hash
+
+        frames = [
+            {"module": "vmlinux", "symbol": "do_sys_open"},
+            {"module": "vmlinux", "symbol": "do_syscall_64"},
+        ]
+        h1 = compute_stack_hash(frames)
+        h2 = compute_stack_hash(frames)
+        assert h1 == h2
+        assert len(h1) == 16
+
+    def test_severity_estimation(self):
+        """测试严重程度估计"""
+        import sys, os
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../agent"))
+        from agent import _estimate_severity
+
+        assert _estimate_severity("use-after-free") == "high"
+        assert _estimate_severity("out-of-bounds write") == "high"
+        assert _estimate_severity("kernel_panic") == "medium"
+        assert _estimate_severity("kernel_warning") == "low"
+
+
 class TestOSRegistry:
     """OS 注册表测试"""
 

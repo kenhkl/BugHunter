@@ -14,7 +14,13 @@ class LLMTriage:
     """
 
     def __init__(self):
-        self.client = OpenAI(api_key=settings.openai_api_key) if settings.openai_api_key else None
+        if settings.openai_api_key:
+            kwargs = {"api_key": settings.openai_api_key}
+            if settings.openai_base_url:
+                kwargs["base_url"] = settings.openai_base_url
+            self.client = OpenAI(**kwargs)
+        else:
+            self.client = None
 
     # ---- Heuristic Pre-filter ----
     def heuristic_filter(self, crash: dict) -> tuple[bool, str]:
