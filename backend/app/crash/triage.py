@@ -88,15 +88,21 @@ Respond in JSON format:
   "reasoning": "brief explanation"
 }}
 """
-        response = self.client.chat.completions.create(
-            model=settings.openai_model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.2,
-            max_tokens=1024,
-        )
-
         try:
-            result = json.loads(response.choices[0].message.content)
+            response = self.client.chat.completions.create(
+                model=settings.openai_model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.2,
+                max_tokens=1024,
+            )
+            content = response.choices[0].message.content or ""
+            # 处理 LLM 返回 markdown 代码块包裹的 JSON
+            if "```" in content:
+                import re
+                match = re.search(r"```(?:json)?\s*\n?(.*?)\n?\s*```", content, re.DOTALL)
+                if match:
+                    content = match.group(1).strip()
+            result = json.loads(content)
             return {
                 "classification": result.get("classification", "uncertain"),
                 "exploitability_score": float(result.get("exploitability_score", 0)),
@@ -106,6 +112,8 @@ Respond in JSON format:
                 "reasoning": result.get("reasoning", ""),
             }
         except (json.JSONDecodeError, KeyError):
+            return self._fallback_classify(crash)
+        except Exception:
             return self._fallback_classify(crash)
 
     def _build_crash_summary(self, crash: dict) -> str:
