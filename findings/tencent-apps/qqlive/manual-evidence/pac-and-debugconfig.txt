@@ -1,0 +1,69 @@
+### 54362 PAC 全文 (0.0.0.0 绑定, 2026-12-05T22:00:11+08:00)
+function FindProxyForURL(url, host) {
+    var proxyHosts = [
+        // win login page
+        "v.qq.com",
+        "vfiles.gtimg.cn",
+        
+        // weixin login
+        "open.weixin.qq.com",
+        "res.wx.qq.com",
+        "support.weixin.qq.com",
+        //"lp.open.weixin.qq.com",
+
+        // QQ login
+        "graph.qq.com",
+        "imgcache.qq.com",
+        "ssl.captcha.qq.com",
+        "xui.ptlogin2.qq.com",
+        "cdn-go.cn",
+        "qq-web-other.cdn-go.cn",
+        "qq-web-legacy.cdn-go.cn",
+        "ui.ptlogin2.qq.com",
+        "ssl.ptlogin2.qq.com",
+        "ssl.ptlogin2.graph.qq.com",
+        "video.qq.com",
+
+        // Phone Number login
+        "film.video.qq.com",
+        "t.captcha.qcloud.com",
+        "captcha.gtimg.com",
+        //"qq-web-legacy.cdn-go.cn",
+        "vip.video.qq.com",
+        "pbaccess.video.qq.com",
+
+        // AD Player
+        "cache.tv.qq.com",
+        "cache.wuji.qq.com",
+        "vm.gtimg.cn"
+    ];
+    for (var i = 0; i < proxyHosts.length; i++) {
+        if (shExpMatch(host, proxyHosts[i])) {
+            return "SOCKS5 127.0.0.1:54363; DIRECT";
+        }
+    }
+    return "DIRECT";
+}
+### 50006 POST /debug-config 重试
+-- try 1 --
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 15
+Connection: close
+Access-Control-Allow-Origin: *
+
+{"status":"ok"}-- try 2 --
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 15
+Connection: close
+Access-Control-Allow-Origin: *
+
+{"status":"ok"}-- try 3 --
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 15
+Connection: close
+Access-Control-Allow-Origin: *
+
+{"status":"ok"}

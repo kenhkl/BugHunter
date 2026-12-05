@@ -1,0 +1,26 @@
+### 50006 /process-info (curl -i, 2026-12-05T21:58:25+08:00)
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 49
+Connection: close
+Access-Control-Allow-Origin: *
+
+{"process":"QQLive.exe","pid":51160,"port":50006}
+### 50006 OPTIONS /process-info (模拟恶意网站预检)
+HTTP/1.1 204 No Content
+Connection: keep-alive
+Access-Control-Allow-Origin: *
+Access-Control-Allow-Headers: *
+Access-Control-Allow-Methods: *
+
+
+### 50006 OPTIONS /debug-config (模拟恶意网站预检 POST+content-type)
+HTTP/1.1 204 No Content
+Connection: keep-alive
+Access-Control-Allow-Origin: *
+Access-Control-Allow-Headers: *
+Access-Control-Allow-Methods: *
+
+
+### 50006 POST /debug-config {"command":"version"}
+
