@@ -10,11 +10,13 @@ WorkBuddy Desktop 本地探测服务未鉴权返回应用指纹，且响应 Acce
 
 ## 二、基本信息
 
-- 产品：腾讯 WorkBuddy Desktop（@genie/workbuddy-desktop，Electron 桌面客户端）
-- 测试版本：5.12.3（测试期间由 5.9.3 自动更新；两个版本均实测复现）
-- 漏洞类型：信息泄露 / CORS 配置不当（CWE-200 / CWE-942）
-- 攻击前提：受害者安装并运行 WorkBuddy，同时用浏览器访问攻击者可控网页
-- 定位（白盒）：`main/main-bootstrap.js` `LocalProbeServer`（默认端口 LOCAL_PROBE_DEFAULT_PORTS=[18488,18489,18490]，startup 平台步骤常驻启动）
+- 漏洞URL：http://127.0.0.1:18488/workbuddy/probe
+- 漏洞类型：PC客户端漏洞 / 信息泄漏（信息泄露 / CORS 配置不当，CWE-200 / CWE-942）
+- APP名称：腾讯 WorkBuddy Desktop
+- APP版本：5.12.3
+- APP描述：腾讯出品的 AI 编程助手桌面客户端（Electron 应用）
+- 危害等级：低危
+- 补充：5.9.3 与 5.12.3 均实测复现；攻击前提为受害者安装并运行 WorkBuddy 且浏览器访问攻击者可控网页；白盒定位 `main/main-bootstrap.js` `LocalProbeServer`（默认端口 LOCAL_PROBE_DEFAULT_PORTS=[18488,18489,18490]，startup 平台步骤常驻启动）
 
 ## 三、漏洞描述
 
