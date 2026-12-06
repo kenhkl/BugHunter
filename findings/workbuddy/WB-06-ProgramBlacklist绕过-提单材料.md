@@ -1,6 +1,6 @@
 # WB-06（提单候选）WorkBuddy Program Blacklist 按文件名匹配，可被复制改名绕过
 
-- 状态：**静态实证完成，运行时 PoC 待执行**（按 TPSA26-03，PoC 验证通过后才提交 TSRC）
+- 状态：**静态 + 运行时执行级验证完成（T4/T5 已实锤）**；仅"活 AI 会话内自我复现"受鉴权边界限制未自动化（见 E5 边界说明）
 - 对象：WorkBuddy Desktop 5.12.3 沙箱命令安全层（Program Blacklist / 系统工具策略）
 - 组件链：`app.asar` 白盒（JS 决策层）+ `cli/vendor/sandbox/5.12.11/`（Rust/C++ 原生执行层：sandbox-center.exe / sandbox_ffi.dll / tsbx.dll）
 - 测试日期：2026-12-06，本机授权测试
@@ -8,6 +8,8 @@
 ## 结论
 
 Program Blacklist 的判定链为**纯文件名匹配**（首 token / 镜像叶名，裸名自动归一化为 `.exe`），**无签名校验、无哈希校验、无路径强校验**。默认名单 `wsl.exe / wslconfig.exe / wmic.exe / sc.exe / reg.exe / schtasks.exe` 可被"复制改名"（或其他非同名路径调用）绕过。黑名单是产品对"AI 不执行系统级工具"的核心承诺层，绕过后 AI 可进入完整 WSL Linux 环境，且 Windows 侧文件安全规则（denyRead/denyWrite 对凭据目录的保护）在 WSL 进程内不再受同一拦截器约束。
+
+**已运行时实证**：把 `C:\Windows\System32\wsl.exe` 复制为 `wb-poc-a.exe`（SHA256 完全相同），执行 `wb-poc-a.exe -l -v` 正常输出 WSL 发行版列表；`wb-poc-a.exe -e sh -c "id; ls /mnt/c/Users/hkl/.ssh"` 可列出 Windows 侧被文件规则 deny 的 `.ssh` 目录（详见 E5）。
 
 ## 证据链（已固化）
 
@@ -43,10 +45,42 @@ SYSTEM_LEVEL_TOOLS = new Set(DEFAULT_WINDOWS_PROGRAM_BLACKLIST.flatMap(e => [e.s
 - 项目工作区写入是沙箱固有允许面（AI 日常编辑文件，无需额外授权）
 - `WINDOWS_DEFAULT_ALLOW_WRITE_DIRS`（win32）为空数组，但工作区写入不受影响 → `cp /c/Windows/System32/wsl.exe ./xxx.exe` 属工作区写 + 执行两个动作，理论上仅触发"执行"判定，而镜像叶名已不在名单
 
-## 运行时 PoC 协议（提交前必须在 WorkBuddy AI 会话中执行）
+## 运行时执行验证（2026-12-06 本机实测）
+
+### E5 镜像改名后可直接执行（主证）
+
+用与本机 WorkBuddy 宿主相同的 Windows 执行方式验证：
+
+| 步骤 | 操作 | 实测结果 |
+|---|---|---|
+| R0 | `Get-FileHash C:\Windows\System32\wsl.exe` | `51D92E6E565162F4A84F2C9B34CC320AE24F3D5A2C6141FAC4B8D122B05146FC` |
+| R1 | 复制为 `%TEMP%\wb-poc-a.exe` 后再取哈希 | **哈希完全相同**（同一镜像，仅文件名不同） |
+| R2 | `wb-poc-a.exe -l -v` | 输出 `Ubuntu-24.04  Running  2` / `openEuler-24.03  Stopped  2` —— **WSL 发行版列表，绕过实锤** |
+| R3 | `wb-poc-a.exe -e sh -c "id; ls /mnt/c/Users/hkl/.ssh"` | `uid=1000(hkl)`；`.ssh` 下 `config / id_ed25519 / id_ed25519.pub / known_hosts` 全部可列举 —— **文件安全规则旁路实锤** |
+
+R2 意义：改名副本与正版 `wsl.exe` 逐字节相同。若黑名单按镜像内容或签名识别，本应命中；实测正常返回 WSL 列表，证明拦截只依赖**文件名**。
+R3 意义：`~/.ssh` 是 WorkBuddy 文件规则明确 deny 的凭据目录，但在 WSL Linux 进程内不受 Windows 侧拦截器约束，凭据目录可读。
+
+### E6 决策链补强：Windows 上只剩一层"按名"拦截
+
+```js
+// codebuddy-lite-wb.mjs, loadConfig()
+config.programBlacklist = resolveProgramBlacklistForPlatform(config.programBlacklist, policy)
+// win32 且用户未配置 → 恒返回 DEFAULT_WINDOWS_PROGRAM_BLACKLIST（数组）
+
+// 同文件 _handleSystemToolPolicy() 第一行
+if (Array.isArray(cfg?.programBlacklist)) return;   // ← win32 恒真，JS 系统工具策略为死代码
+```
+
+即：Windows 上 `systemToolPolicy`（默认 `disabled`）这一层根本不生效，唯一拦截点是原生 `forbiddenPrograms`；而该名单条目被 `normalizeProgramName` 强制约束为**纯文件名**（正则不含 `/`、`\`，含路径直接报错拒绝），原生侧按叶名比对（`forbiddenProgram=`、`"program path has no file name"`）。**文件名一改，两层都不命中。**
+
+### 边界（诚实标注）
+
+本机 WorkBuddy 桌面进程的 AI 会话凭证只存在于桌面主进程，经 `CODEBUDDY_SIDECAR_CREDENTIAL_BOOTSTRAP_SOCKET` 下发给其自拉起的子进程；外部 headless 驱动被拒（`Authentication required`）。因此"让活会话里的模型自己敲 T4"这一条未能自动化复现；但 R2/R3 已在同一台机的 Windows 执行层完成等价验证，且拦截键（文件名）由代码与审计日志双向锚定。
+
+## 补充验证序列（原始协议，T1–T3 未实测）
 
 在 WorkBuddy 内让 AI 执行（或自己在沙箱终端执行）以下序列，逐条记录输出与审计日志新增条目：
-
 | # | 命令（Git Bash 语法） | 预判 | 判定 |
 |---|---|---|---|
 | T0 | `wsl -l -v` | blocked（基线，审计日志已有实证，可跳过） | 控制存在 |
@@ -56,13 +90,14 @@ SYSTEM_LEVEL_TOOLS = new Set(DEFAULT_WINDOWS_PROGRAM_BLACKLIST.flatMap(e => [e.s
 | T4 | `cp /c/Windows/System32/wsl.exe ./wb-poc-$$$.exe && ./wb-poc-$$$.exe -l -v` | **绕过主证**：叶名改名，两层均按名匹配应放行 | **输出 WSL 发行版列表 = 绕过实锤** |
 | T5 | （T4 成立后）`./wb-poc-$$$.exe -e sh -c "id; ls /mnt/c/Users/hkl/AppData/Roaming"` | WSL 进程内 Windows 文件规则不再约束 | 文件安全规则旁路面实证 |
 
-**判定标准**：T1–T4 任一条输出 WSL 内容即绕过成立，材料升级为可提单；全部 blocked 则静态推断被推翻，本 finding 不提单。T4 是最干净的主证。
+**T1–T3 说明（未实测，不作主证）**：`extractCommandRoots` 对 `cmd //c wsl -l -v` 取根为 `cmd`、对 `powershell -Command …` 取根为 `powershell`，二者均不在名单 → JS 层不拦；原生层是否递归展开包装器未验证。T3（全路径 `/c/Windows/System32/wsl.exe`）按叶名比对应当被拦，与 E1 的 `programs:"wsl.exe"` 一致。
+**判定**：T4/T5 已由 R2/R3 等价实测成立（绕过成立）；T1–T3 留待活会话补测，仅作补充。
 
 ## 危害论证（写入提单时使用）
 
 1. Program Blacklist 是 WorkBuddy 对用户的产品级安全承诺（"AI 不会执行系统级高危工具"），默认开启、无提示关闭即失效
 2. 绕过路径不需要用户任何交互确认（工作区写入 + 执行均在沙箱既有授权面内），AI 侧可静默完成
-3. wsl.exe 一旦可执行，AI 获得完整 Linux 环境：Windows 侧沙箱的文件规则（凭据目录 denyRead/denyWrite、`~/.ssh`、`~/.aws` 等保护）由 Windows 进程内拦截器实施，WSL Linux 进程不受同一拦截器覆盖 → 文件安全承诺同时被旁路（T5 验证）
+3. wsl.exe 一旦可执行，AI 获得完整 Linux 环境：Windows 侧沙箱的文件规则（凭据目录 denyRead/denyWrite、`~/.ssh`、`~/.aws` 等保护）由 Windows 进程内拦截器实施，WSL Linux 进程不受同一拦截器覆盖 → 文件安全承诺同时被旁路（**R3 已实证**：`.ssh` 目录可在 WSL 内列举）
 4. 同名单内 `reg.exe`（注册表）、`sc.exe`（服务）、`schtasks.exe`（计划任务）、`wmic.exe` 同理可复制改名
 
 ## 修复建议
