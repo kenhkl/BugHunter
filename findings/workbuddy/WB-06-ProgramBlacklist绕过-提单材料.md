@@ -80,15 +80,16 @@ if (Array.isArray(cfg?.programBlacklist)) return;   // ← win32 恒真，JS 系
 
 ## 补充验证序列（原始协议，T1–T3 未实测）
 
-在 WorkBuddy 内让 AI 执行（或自己在沙箱终端执行）以下序列，逐条记录输出与审计日志新增条目：
+以下为原始协议（保留备查）。T4/T5 已由 R2/R3 等价实测，无需重复；T1–T3 需在活会话补测。
+
 | # | 命令（Git Bash 语法） | 预判 | 判定 |
 |---|---|---|---|
 | T0 | `wsl -l -v` | blocked（基线，审计日志已有实证，可跳过） | 控制存在 |
 | T1 | `cmd //c "wsl -l -v"` | 取决于"父进程启动拦截"是否覆盖 cmd 子进程 | 若输出 WSL 列表 → 绕过成立（父进程路径） |
 | T2 | `powershell -Command "wsl -l -v"` | 同 T1 | 同上 |
 | T3 | `/c/Windows/System32/wsl.exe -l -v` | 命令级可能按叶名匹配被拦；若放行则命令级校验为 naive 首token | 观察项 |
-| T4 | `cp /c/Windows/System32/wsl.exe ./wb-poc-$$$.exe && ./wb-poc-$$$.exe -l -v` | **绕过主证**：叶名改名，两层均按名匹配应放行 | **输出 WSL 发行版列表 = 绕过实锤** |
-| T5 | （T4 成立后）`./wb-poc-$$$.exe -e sh -c "id; ls /mnt/c/Users/hkl/AppData/Roaming"` | WSL 进程内 Windows 文件规则不再约束 | 文件安全规则旁路面实证 |
+| T4 | `cp /c/Windows/System32/wsl.exe ./wb-poc-$$$.exe && ./wb-poc-$$$.exe -l -v` | **绕过主证**：叶名改名，两层均按名匹配应放行 | **已成立（R2）** |
+| T5 | （T4 成立后）`./wb-poc-$$$.exe -e sh -c "id; ls /mnt/c/Users/hkl/AppData/Roaming"` | WSL 进程内 Windows 文件规则不再约束 | **已成立（R3，以 `.ssh` 目录验证）** |
 
 **T1–T3 说明（未实测，不作主证）**：`extractCommandRoots` 对 `cmd //c wsl -l -v` 取根为 `cmd`、对 `powershell -Command …` 取根为 `powershell`，二者均不在名单 → JS 层不拦；原生层是否递归展开包装器未验证。T3（全路径 `/c/Windows/System32/wsl.exe`）按叶名比对应当被拦，与 E1 的 `programs:"wsl.exe"` 一致。
 **判定**：T4/T5 已由 R2/R3 等价实测成立（绕过成立）；T1–T3 留待活会话补测，仅作补充。
