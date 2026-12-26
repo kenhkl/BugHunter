@@ -49,6 +49,10 @@ class CrashCollector:
                     "registers": registers,
                     "crash_address": self._extract_crash_address(context),
                     "raw_snippet": context[:1000],
+                    "evidence": {
+                        "raw_log": context[:1000],
+                        "source": "kernel_log",
+                    },
                 })
         return crashes
 

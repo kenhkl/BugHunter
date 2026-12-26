@@ -2,6 +2,7 @@
 import json
 from openai import OpenAI
 from app.core.config import get_settings
+from app.crash.evidence import crash_evidence_gate
 
 settings = get_settings()
 
@@ -56,7 +57,12 @@ class LLMTriage:
 
     # ---- LLM Classification ----
     def classify(self, crash: dict, similar_cves: list[str] = None) -> dict:
-        """LLM 分类器：判断崩溃是否可被利用"""
+        """LLM 分类器：判断崩溃是否可被利用，并叠加证据门禁"""
+        result = self._classify_raw(crash, similar_cves)
+        return self._apply_evidence_gate(crash, result)
+
+    def _classify_raw(self, crash: dict, similar_cves: list[str] = None) -> dict:
+        """原始分类逻辑（未做证据门禁）"""
         if not self.client:
             return self._fallback_classify(crash)
 
@@ -115,6 +121,25 @@ Respond in JSON format:
             return self._fallback_classify(crash)
         except Exception:
             return self._fallback_classify(crash)
+
+    def _apply_evidence_gate(self, crash: dict, result: dict) -> dict:
+        """证据不足时降级分类结果，避免未验证崩溃进入报告流程"""
+        gate = crash_evidence_gate.evaluate(crash)
+        result["evidence_gate"] = gate
+        if gate["passed"]:
+            return result
+
+        if result.get("classification") == "real_vuln":
+            result["classification"] = "uncertain"
+        result["exploitability_score"] = min(
+            float(result.get("exploitability_score", 0)), 5.0
+        )
+        result["confidence"] = min(int(result.get("confidence", 0)), 40)
+        reasoning = result.get("reasoning", "")
+        result["reasoning"] = (
+            f"{reasoning} | 证据门禁未通过: {gate['reason']}".strip(" |")
+        )
+        return result
 
     def _build_crash_summary(self, crash: dict) -> str:
         """构建 LLM 可理解的崩溃摘要"""

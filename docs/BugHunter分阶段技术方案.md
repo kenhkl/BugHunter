@@ -357,3 +357,143 @@ class CrashConfirmRequest(BaseModel):
 | v1.0 | — | 初始方案 |
 | v2.0 | — | 增加人工交互确认面板 |
 | v3.0 | 2026-05-20 | 分阶段技术方案，基于可行性分析优化：LLM 种子变异改为协议格式逆向，增加二进制插桩/符号执行/反编译路线，务实化验收标准 |
+| v3.1 | — | P0 落地：新增 blackbox/graybox/whitebox 扫描模式与 hypotheses 输入、崩溃证据门禁与结构化证据字段 |
+| v3.2 | — | P0.2 落地：接入 RAG/CVE/patch/Ghidra/angr 假设生成，并在黑盒验证后回写假设状态形成闭环 |
+| v3.3 | — | P1 落地：OS playbook 与假设驱动 Fuzz 指令、崩溃去重落库、报告 Markdown/JSON 导出 |
+| v3.4 | — | P1-3 落地：API Key/JWT 鉴权、ingest 保护、租户隔离映射、审计日志、限流与 Alembic 迁移 |
+
+---
+
+## 十一、扫描模式与证据门禁（P0 已落地）
+
+### 1. 三模式统一入口
+
+`TaskCreate` 新增 `mode` 与 `hypotheses`：
+
+- `blackbox`：纯黑盒 Fuzz（syzkaller / AFL++ / DynamoRIO），保持原有行为，默认模式。
+- `graybox`：携带符号、二进制、内核配置、补丁版本、CVE 特征、覆盖率等灰盒信息。
+- `whitebox`：携带源码/patch diff/CVE 分析得到的攻击假设（如 RAG、Ghidra、angr 产出）。
+
+约束：`graybox` / `whitebox` 至少需要一条 `hypotheses`，否则创建任务时返回 422。
+`Task.mode` 与 `Task.hypotheses`（JSON 文本）会随 Harness 调度写入 Celery `task_config`，
+供后续引擎和假设闭环消费。
+
+### 2. 崩溃证据门禁
+
+新增 `backend/app/crash/evidence.py::CrashEvidenceGate`，评估最小证据集：
+
+| 证据项 | 判定来源 |
+|--------|----------|
+| `crash_type` | 非空且不为 `unknown` |
+| 崩溃现场 | `stack_trace` 或 `raw_log`/`raw_snippet`（含 `evidence` 内字段） |
+| 可复现物 | `poc_code` / `artifact_url` / `evidence.reproducer` / `evidence.reproduced_count > 0` |
+| 来源 | `vm_id` |
+
+返回 `passed`、`status`（`missing` / `verified` / `reproduced`）、`missing`、`reason`。
+
+接入点：
+
+- `Crash` 模型新增 `evidence`、`evidence_status`、`evidence_gate_reason`。
+- `LLMTriage.classify()` 叠加门禁：未通过时 `real_vuln` 降级为 `uncertain`，评分封顶 5.0、置信度封顶 40，并在 reasoning 中标注缺少项；`_fallback_classify()` 保持原行为以兼容既有测试。
+- 自动报告草稿条件收紧为：`classification == real_vuln` 且证据门禁通过且评分 ≥ 7.0。
+- 人工确认 `POST /api/crashes/classify` 支持补充 `evidence`；证据不足时确认为 `real_vuln` 返回 400。
+- 采集与上报链路保留证据：`CrashCollector.parse_crash_log` 附加 `evidence.raw_log`；`fuzz/tasks.py::_report_crash` 与 `Harness.report_crash` 写入栈、寄存器、PoC、产物与证据门禁结果。
+
+### 3. 白/灰盒假设 → 黑盒验证闭环（P0.2）
+
+新增 `backend/app/analysis/hypotheses.py::HypothesisBuilder`，将已有分析产出统一为假设结构：
+
+```json
+{
+  "id": "h-xxxxxxxxxx",
+  "source": "rag | cve | patch_diff | ghidra | angr | manual",
+  "title": "...",
+  "description": "...",
+  "vulnerability_type": "...",
+  "target": "...",
+  "cve_id": "CVE-...",
+  "confidence": 0,
+  "evidence": {},
+  "test_plan": {"mode": "graybox|whitebox", "focus": "...", "validation": "blackbox_reproduce_and_evidence_gate"},
+  "status": "proposed | confirmed",
+  "created_at": "..."
+}
+```
+
+入口与闭环：
+
+- `POST /api/hypotheses/generate`：聚合 RAG 检索、CVE 记录、patch diff、Ghidra 分析、angr 结果，输出规范化去重后的假设列表。
+- `GET/POST /api/tasks/{task_id}/hypotheses`：查看任务当前假设，或追加/替换分析阶段回填的假设；灰/白盒任务不允许清空为空列表。
+- `crash/tasks.py::llm_classify_single`：当崩溃被判定为 `real_vuln` 且证据门禁通过时，用 `HypothesisBuilder.match_crash()` 关联任务假设，将命中项标记为 `confirmed`，写入 `confirmed_by`、`match_score`、`match_reasons`，并把匹配摘要保存在 `Crash.evidence.matched_hypotheses`。
+- 假设去重按 `source + cve_id`（或 `source + target + vulnerability_type + title`）合并；合并时保留更高置信度、合并证据，且不丢失已确认状态。
+
+---
+
+## 十二、假设驱动验证与报告闭环（P1 已落地）
+
+### 1. OS Playbooks 与假设驱动 Fuzz
+
+新增 `backend/app/fuzz/playbooks.py`：
+
+- `get_playbook(target_os, family, scope)`：按 `linux` / `windows` / `darwin` / `other` 提供默认引擎、scope、syscall 集合、字典词与说明；`system_service` scope 给出用户态引擎提示。
+- `build_fuzz_directives(mode, hypotheses, playbook, target_os, scope)`：
+  - `blackbox`：输出 `strategy=coverage_guided`，使用 playbook 默认字典；
+  - `graybox` / `whitebox`：输出 `strategy=hypothesis_directed`，从假设提取 `focus_symbols`、`focus_syscalls`、`dictionary`、`seed_inputs`（`trigger_input_hex`）与假设摘要。
+- `materialize_afl_inputs()`：把假设种子写入 AFL++ 输入目录，把字典写入字典文件。
+- Harness 在任务启动时调用 playbook/directives 构建，随 `task_config` 下发给 Celery；
+  - syzkaller 将 `focus_syscalls` 写入 `enable_syscalls`，并在 workdir 生成 `directives.json`；
+  - AFL++ 任务启动前落盘假设种子与字典。
+- 假设生命周期：任务启动时 `proposed → verifying`；崩溃确认命中时 `→ confirmed`；任务完成仍未命中的转为 `rejected`；任务失败/取消时退回 `proposed`。
+
+### 2. 崩溃去重落库
+
+新增 `backend/app/crash/dedup.py`：
+
+- `compute_stack_hash()` 基于调用栈生成 16 位哈希；
+- `find_duplicate_sync()` / `find_duplicate_async()` 按 `task_id + stack_hash` 查询已有崩溃；
+- `fuzz/tasks.py::_report_crash` 与 `Harness.report_crash` 在创建崩溃时自动写入 `Crash.duplicate_of`；
+- 重复崩溃不自动生成报告草稿；`/api/crashes` 支持 `exclude_duplicates=true` 过滤。
+
+### 3. 报告内容与导出
+
+新增 `backend/app/report/exporter.py`，导出内容包含崩溃证据、门禁结论、PoC、调用栈、原始日志与命中假设：
+
+- `POST /api/reports/{report_id}/export` 支持 `markdown` / `json`，返回 `export_content` 与 `export_filename`，并记录 `exported` / `export_format` / `exported_at`；
+- 报告草稿条件保持：`real_vuln` + 证据门禁通过 + 评分 ≥ 7.0 + 非重复崩溃。
+
+---
+
+## 十三、安全与商用基线（P1-3 已落地）
+
+### 1. 鉴权
+
+配置项：
+
+- `BUGHUNTER_API_KEY`：设置后所有 `/api/*`（除 `/api/health`、`/api/auth/token`）必须携带 `X-API-Key` 或 `Authorization: Bearer <jwt>`；
+- 未设置时保持开发放行模式，启动日志会打印警告，生产环境必须设置；
+- `/api/crashes/ingest` 同样受全局鉴权保护；
+- `POST /api/auth/token` 可用 API Key 换取 JWT Bearer Token（HS256，`SECRET_KEY` 签名）。
+
+### 2. 多租户隔离
+
+为避免对已有 `tasks/crashes/reports` 表做破坏性变更，采用独立归属映射表 `task_tenants(task_id, tenant_id)`：
+
+- 请求头 `X-Tenant-Id` 缺省为 `default`，格式非法返回 400；
+- 创建任务时写入 `task_tenants` 映射，崩溃与报告通过 `task_id` 继承租户；
+- 任务、崩溃、报告、统计、假设接口均按租户过滤；跨租户访问返回 404；
+- 无映射的旧任务自动归入 `default` 租户，保持向后兼容。
+
+### 3. 审计与限流
+
+- 变更请求（`POST/PUT/PATCH/DELETE`）在 `bughunter.audit` logger 输出结构化 JSON，并持久化到 `audit_logs` 表（租户、操作者、路径、状态码、客户端 IP、User-Agent、时间）；
+- `RATE_LIMIT_PER_MINUTE` 设置后启用进程内滑动窗口限流，超限返回 429（按租户或客户端 IP 计数）；
+- `AUDIT_LOG_ENABLED` 可关闭审计。
+
+### 4. 数据库迁移
+
+新增 Alembic 脚手架（`backend/alembic.ini`、`backend/migrations/`）：
+
+- `20261226_0001_audit_log`：创建 `audit_logs` 表；
+- `20261226_0002_task_tenants`：创建 `task_tenants` 映射表；
+- 部署时执行：`cd backend && alembic upgrade head`；新库仍可由 `create_all` 初始化。
+

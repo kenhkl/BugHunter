@@ -40,6 +40,7 @@ async def init_db():
     """创建所有数据库表并启用 TimescaleDB hypertable"""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await _ensure_p0_columns(conn)
 
         # Enable TimescaleDB extension and create hypertables
         try:
@@ -57,3 +58,44 @@ async def init_db():
         except Exception:
             # TimescaleDB not available - continue without hypertables
             pass
+
+
+async def _ensure_p0_columns(conn):
+    """为已存在的旧库补齐 P0 新增列（无 Alembic 时的轻量迁移）"""
+    from sqlalchemy import inspect, text
+
+    def _existing_columns(sync_conn):
+        insp = inspect(sync_conn)
+        return {
+            "tasks": {c["name"] for c in insp.get_columns("tasks")},
+            "crashes": {c["name"] for c in insp.get_columns("crashes")},
+        }
+
+    columns = await conn.run_sync(_existing_columns)
+    dialect = conn.dialect.name
+    statements = []
+
+    if "mode" not in columns["tasks"]:
+        statements.append(
+            "ALTER TABLE tasks ADD COLUMN mode VARCHAR(16) DEFAULT 'blackbox'"
+        )
+    if "hypotheses" not in columns["tasks"]:
+        statements.append(
+            "ALTER TABLE tasks ADD COLUMN hypotheses TEXT DEFAULT '[]'"
+        )
+    if "evidence" not in columns["crashes"]:
+        evidence_type = "JSONB DEFAULT '{}'::jsonb" if dialect == "postgresql" else "JSON DEFAULT '{}'"
+        statements.append(
+            f"ALTER TABLE crashes ADD COLUMN evidence {evidence_type}"
+        )
+    if "evidence_status" not in columns["crashes"]:
+        statements.append(
+            "ALTER TABLE crashes ADD COLUMN evidence_status VARCHAR(16) DEFAULT 'missing'"
+        )
+    if "evidence_gate_reason" not in columns["crashes"]:
+        statements.append(
+            "ALTER TABLE crashes ADD COLUMN evidence_gate_reason TEXT"
+        )
+
+    for stmt in statements:
+        await conn.execute(text(stmt))

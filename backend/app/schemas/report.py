@@ -21,6 +21,8 @@ class ReportResponse(BaseModel):
     created_at: datetime
     confirmed_at: datetime | None
     exported_at: datetime | None
+    export_content: str | None = None
+    export_filename: str | None = None
 
     class Config:
         from_attributes = True

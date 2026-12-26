@@ -12,6 +12,12 @@ class ScanScopeEnum(str, Enum):
     IPC = "ipc"
 
 
+class ScanModeEnum(str, Enum):
+    BLACKBOX = "blackbox"
+    GRAYBOX = "graybox"
+    WHITEBOX = "whitebox"
+
+
 class TaskCreate(BaseModel):
     target_os: str = Field(..., min_length=1, max_length=64,
                            description="OS 标识: 预置名 (如 'linux_6.1') 或自定义名称")
@@ -19,6 +25,14 @@ class TaskCreate(BaseModel):
                                        description="OS 家族: linux/windows/darwin/other. 省略时自动推断.")
     target_kernel_version: str | None = None
     scopes: list[ScanScopeEnum] = [ScanScopeEnum.KERNEL_DRIVER]
+    mode: ScanModeEnum = Field(
+        default=ScanModeEnum.BLACKBOX,
+        description="扫描模式: blackbox(纯黑盒) / graybox(灰盒: 带符号/配置/补丁信息) / whitebox(白盒: 带源码/补丁分析假设)",
+    )
+    hypotheses: list[dict] = Field(
+        default_factory=list,
+        description="白/灰盒攻击假设列表，灰盒与白盒模式至少需要一条",
+    )
     duration_hours: int = Field(default=6, ge=1, le=24)
     vm_count: int = Field(default=4, ge=1, le=16)
     image_path: str | None = Field(None, description="VM 镜像路径 (qcow2/vmdk/iso)")
@@ -33,6 +47,10 @@ class TaskCreate(BaseModel):
         valid_families = {"linux", "windows", "darwin", "other"}
         if self.target_family not in valid_families:
             raise ValueError(f"target_family must be one of {valid_families}")
+        if self.mode in (ScanModeEnum.GRAYBOX, ScanModeEnum.WHITEBOX) and not self.hypotheses:
+            raise ValueError(
+                f"{self.mode.value} mode requires at least one hypothesis"
+            )
         return self
 
 
@@ -42,6 +60,8 @@ class TaskResponse(BaseModel):
     target_family: str | None = None
     target_kernel_version: str | None
     scopes: str | None
+    mode: str = "blackbox"
+    hypotheses: str | None = None
     duration_hours: int
     status: str
     vm_count: int
@@ -57,6 +77,11 @@ class TaskResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class TaskHypothesesUpdate(BaseModel):
+    hypotheses: list[dict] = Field(default_factory=list)
+    replace: bool = False
 
 
 class TaskListResponse(BaseModel):

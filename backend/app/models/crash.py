@@ -35,6 +35,11 @@ class Crash(Base):
     registers: Mapped[dict] = mapped_column(JSONBCompat, default=dict)
     crash_address: Mapped[str] = mapped_column(String(32), nullable=True)
 
+    # Evidence gate
+    evidence: Mapped[dict] = mapped_column(JSONBCompat, default=dict)
+    evidence_status: Mapped[str] = mapped_column(String(16), default="missing")
+    evidence_gate_reason: Mapped[str] = mapped_column(Text, nullable=True)
+
     # Classification
     human_classification: Mapped[str] = mapped_column(String(32), nullable=True)
     llm_classification: Mapped[str] = mapped_column(String(32), nullable=True)

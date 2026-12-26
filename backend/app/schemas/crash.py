@@ -34,6 +34,10 @@ class CrashEvent(BaseModel):
     registers: dict[str, str]
     severity: CrashSeverity
     crash_address: str | None = None
+    artifact_url: str | None = None
+    poc_code: str | None = None
+    raw_log: str | None = None
+    evidence: dict = Field(default_factory=dict)
 
 
 class CrashResponse(BaseModel):
@@ -46,6 +50,9 @@ class CrashResponse(BaseModel):
     stack_hash: str
     registers: dict | None
     crash_address: str | None
+    evidence: dict | None = None
+    evidence_status: str | None = None
+    evidence_gate_reason: str | None = None
     severity: str
     llm_classification: str | None
     human_classification: str | None
@@ -71,6 +78,7 @@ class CrashConfirmRequest(BaseModel):
     exploitability_adjust: int = Field(default=0, ge=-3, le=3)
     priority: int = Field(default=1, ge=1, le=3)
     notes: str | None = None
+    evidence: dict | None = Field(default=None, description="人工确认时补充的证据")
 
 
 class CrashListResponse(BaseModel):

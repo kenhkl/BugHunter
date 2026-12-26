@@ -1,5 +1,7 @@
 """Fuzz 任务 - Celery Workers"""
 import asyncio
+import json
+import os
 import time
 import uuid
 from datetime import datetime
@@ -16,7 +18,8 @@ def run_syzkaller_task(self, task_id: str, config: dict):
 
     self.update_state(state="PROGRESS", meta={"step": "launching"})
 
-    # 构造 SyzkallerConfig
+    # 构造 SyzkallerConfig（消费 playbook/hypotheses 生成的 directives）
+    directives = config.get("directives") or {}
     syz_config = SyzkallerConfig(
         target_os=config.get("target_os", "linux"),
         target_arch=config.get("target_arch", "amd64"),
@@ -24,6 +27,9 @@ def run_syzkaller_task(self, task_id: str, config: dict):
         workdir=config.get("workdir", ""),
         image_path=config.get("image_path", ""),
         kernel_path=config.get("kernel_path", ""),
+        focus_syscalls=list(directives.get("focus_syscalls") or []),
+        focus_symbols=list(directives.get("focus_symbols") or []),
+        directives=directives,
     )
 
     # 启动 syzkaller
@@ -107,13 +113,25 @@ def run_aflpp_task(self, task_id: str, config: dict):
 
     self.update_state(state="PROGRESS", meta={"step": "launching"})
 
+    directives = config.get("directives") or {}
+    input_dir = config.get("input_dir", "/tmp/afl-input")
+    output_dir = config.get("output_dir", "/tmp/afl-output")
+    dictionary_path = config.get("dictionary") or ""
+
+    if directives:
+        from app.fuzz.playbooks import materialize_afl_inputs
+        if not dictionary_path:
+            dictionary_path = os.path.join(output_dir, f"dict-{task_id}.txt")
+        materialize_afl_inputs(directives, input_dir, dictionary_path)
+
     afl_config = AFLppConfig(
         target_binary=config.get("target_binary", ""),
-        input_dir=config.get("input_dir", "/tmp/afl-input"),
-        output_dir=config.get("output_dir", "/tmp/afl-output"),
+        input_dir=input_dir,
+        output_dir=output_dir,
         args=config.get("args", []),
         timeout=config.get("timeout", 5000),
         memory_limit=config.get("memory_limit", 256),
+        dictionary=dictionary_path,
         use_qemu=config.get("use_qemu", False),
         parallel_count=config.get("parallel_count", 1),
     )
@@ -214,6 +232,7 @@ def _update_task_failed(task_id: str, error_message: str):
                 task.status = "failed"
                 task.error_message = error_message
                 task.finished_at = datetime.utcnow()
+                _finalize_task_hypotheses(task, task_id, completed=False)
                 db.commit()
     except Exception:
         pass
@@ -236,6 +255,7 @@ def _update_task_completed(task_id: str):
             if task:
                 task.status = "completed"
                 task.finished_at = datetime.utcnow()
+                _finalize_task_hypotheses(task, task_id, completed=True)
                 db.commit()
     except Exception:
         pass
@@ -264,34 +284,86 @@ def _update_task_coverage(task_id: str, coverage: float):
         engine.dispose()
 
 
+def _finalize_task_hypotheses(task, task_id: str, completed: bool):
+    """任务结束时回写假设状态"""
+    if not task.hypotheses:
+        return
+    from app.analysis.hypotheses import hypothesis_builder
+    try:
+        hypotheses = json.loads(task.hypotheses)
+    except (TypeError, ValueError):
+        return
+    if completed:
+        updated = hypothesis_builder.mark_task_completed(hypotheses, task_id)
+    else:
+        updated = hypothesis_builder.mark_task_failed(hypotheses, task_id)
+    task.hypotheses = json.dumps(updated, ensure_ascii=False)
+
+
 def _report_crash(task_id: str, crash: dict, config: dict):
-    """上报崩溃到数据库"""
+    """上报崩溃到数据库，保留栈/证据/PoC 信息"""
     from sqlalchemy import select, create_engine
     from sqlalchemy.orm import Session
     from app.models.crash import Crash
     from app.models.task import Task
+    from app.crash.evidence import crash_evidence_gate
+    from app.crash.dedup import compute_stack_hash, find_duplicate_sync
     from app.core.config import get_settings
 
     settings = get_settings()
     engine = create_engine(settings.database_url_sync)
+    crash_id = crash.get("crash_id") or str(uuid.uuid4())[:16]
     try:
         with Session(engine) as db:
-            crash_id = crash.get("crash_id", str(uuid.uuid4())[:16])
+            evidence = dict(crash.get("evidence") or {})
+            if crash.get("path") and "artifact_path" not in evidence:
+                evidence["artifact_path"] = crash["path"]
+            stack_trace = crash.get("stack_trace") or []
+            registers = crash.get("registers") or {}
+            crash_type = crash.get("crash_type") or crash.get("description") or "unknown"
+            vm_id = crash.get("vm_id") or "syzkaller"
+            stack_hash = (
+                crash.get("stack_hash")
+                or compute_stack_hash(stack_trace, crash_id)
+            )
+            gate_input = {
+                "crash_type": crash_type,
+                "stack_trace": stack_trace,
+                "registers": registers,
+                "crash_address": crash.get("crash_address"),
+                "vm_id": vm_id,
+                "artifact_url": crash.get("artifact_url"),
+                "poc_code": crash.get("poc_code"),
+                "raw_log": crash.get("raw_log"),
+                "evidence": evidence,
+            }
+            gate = crash_evidence_gate.evaluate(gate_input)
+
+            task = db.execute(select(Task).where(Task.id == task_id)).scalar_one_or_none()
+            duplicate = find_duplicate_sync(
+                db, Crash, task_id, stack_hash, exclude_id=crash_id
+            )
             db_crash = Crash(
                 id=crash_id,
                 task_id=task_id,
-                vm_id="syzkaller",
+                vm_id=vm_id,
                 target_os=config.get("target_os", "linux"),
-                crash_type=crash.get("description", "unknown"),
-                stack_trace=[],
-                stack_hash=crash_id,
-                registers={},
-                severity="medium",
+                crash_type=crash_type,
+                stack_trace=stack_trace,
+                stack_hash=stack_hash,
+                registers=registers,
+                crash_address=crash.get("crash_address"),
+                artifact_url=crash.get("artifact_url"),
+                poc_code=crash.get("poc_code"),
+                evidence=evidence,
+                evidence_status=gate["status"],
+                evidence_gate_reason=gate["reason"],
+                duplicate_of=duplicate.id if duplicate else None,
+                severity=crash.get("severity", "medium"),
             )
             db.add(db_crash)
 
             # 更新任务崩溃计数
-            task = db.execute(select(Task).where(Task.id == task_id)).scalar_one_or_none()
             if task:
                 task.crash_count += 1
 
@@ -305,7 +377,7 @@ def _report_crash(task_id: str, crash: dict, config: dict):
     try:
         celery_app.send_task(
             "crash.llm_classify_single",
-            args=[crash.get("crash_id", "")],
+            args=[crash_id],
         )
     except Exception:
         pass

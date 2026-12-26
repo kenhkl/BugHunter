@@ -27,6 +27,9 @@ class SyzkallerConfig:
     use_intel_pt: bool = False
     image_path: str = ""
     kernel_path: str = ""
+    focus_syscalls: list[str] = field(default_factory=list)
+    focus_symbols: list[str] = field(default_factory=list)
+    directives: dict = field(default_factory=dict)
 
 
 def _normalize_os_key(target_os: str) -> str:
@@ -117,7 +120,11 @@ class SyzkallerManager:
                 "image": cfg.image_path or os_config.get("image", ""),
                 "cmdline": os_config.get("cmdline", ""),
             },
-            "enable_syscalls": self._get_syscalls_for_os(cfg.target_os),
+            "enable_syscalls": (
+                cfg.focus_syscalls
+                if cfg.focus_syscalls
+                else self._get_syscalls_for_os(cfg.target_os)
+            ),
             "sandbox": "none" if os_key != "linux" else ("namespace" if cfg.enable_sandbox else "none"),
         }
 
@@ -131,15 +138,20 @@ class SyzkallerManager:
         with open(config_path, "w") as f:
             json.dump(syz_config, f, indent=2)
 
+        if cfg.directives:
+            from app.fuzz.playbooks import write_directives
+            write_directives(wd, cfg.directives)
+
         self.configs[task_id] = cfg
         return config_path
 
     def _get_syscalls_for_os(self, target_os: str) -> list[str]:
         """获取目标 OS 的 syscall 列表"""
-        if target_os == "windows":
+        os_key = _normalize_os_key(target_os)
+        if os_key == "windows":
             return ["NtCreateFile", "NtReadFile", "NtWriteFile", "NtDeviceIoControlFile",
                     "NtCreateSection", "NtMapViewOfSection"]
-        elif target_os == "darwin":
+        elif os_key == "darwin":
             return ["open", "read", "write", "ioctl", "mmap", "fcntl"]
         else:
             return []  # Use default

@@ -24,6 +24,8 @@ class Task(Base):
     target_family: Mapped[str] = mapped_column(String(16), nullable=True)
     target_kernel_version: Mapped[str] = mapped_column(String(64), nullable=True)
     scopes: Mapped[str] = mapped_column(Text, nullable=True)  # JSON array of ScanScope
+    mode: Mapped[str] = mapped_column(String(16), default="blackbox")  # blackbox/graybox/whitebox
+    hypotheses: Mapped[str] = mapped_column(Text, default="[]")  # JSON array of attack hypotheses
     duration_hours: Mapped[int] = mapped_column(Integer, default=6)
     status: Mapped[str] = mapped_column(String(16), default=TaskStatus.PENDING.value)
     vm_count: Mapped[int] = mapped_column(Integer, default=4)

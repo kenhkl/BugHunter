@@ -10,6 +10,12 @@ class Settings(BaseSettings):
     debug: bool = False
     secret_key: str = "change-me-in-production-use-a-random-string"
 
+    # Security / Multi-tenant / Audit
+    bughunter_api_key: str = ""
+    default_tenant_id: str = "default"
+    rate_limit_per_minute: int = 0
+    audit_log_enabled: bool = True
+
     # Database
     database_url: str = "postgresql+asyncpg://bughunter:bughunter@localhost:5432/bughunter"
     database_url_sync: str = "postgresql+psycopg2://bughunter:bughunter@localhost:5432/bughunter"

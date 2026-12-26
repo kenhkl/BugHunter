@@ -1,17 +1,33 @@
 """任务管理 API"""
+import json
 import os
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from app.api.deps import get_tenant_id, tenant_scope_condition
 from app.core.database import get_db
 from app.core.harness import harness
 from app.models.task import Task, TaskStatus
+from app.models.tenant import TaskTenant
 from app.schemas.task import (
-    TaskCreate, TaskResponse, TaskListResponse,
+    TaskCreate, TaskResponse, TaskHypothesesUpdate, TaskListResponse,
     OSInfo, OSListResponse, CustomOSRequest,
 )
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
+
+
+def _scope(tenant_id: str):
+    return tenant_scope_condition(tenant_id, TaskTenant.tenant_id, TaskTenant.task_id)
+
+
+async def _get_scoped_task(db: AsyncSession, task_id: str, tenant_id: str):
+    result = await db.execute(
+        select(Task)
+        .outerjoin(TaskTenant, Task.id == TaskTenant.task_id)
+        .where(Task.id == task_id, _scope(tenant_id))
+    )
+    return result.scalar_one_or_none()
 
 
 # ===== OS 管理端点 =====
@@ -88,12 +104,15 @@ async def set_os_kernel(
 # ===== 任务 CRUD 端点 =====
 
 @router.post("", response_model=TaskResponse, status_code=201)
-async def create_task(req: TaskCreate, db: AsyncSession = Depends(get_db)):
+async def create_task(
+    req: TaskCreate,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+):
     """创建并启动 Fuzz 任务"""
-    import json
-
     # 从 OS 注册表获取配置
     from app.core.os_registry import get_os_config, select_engine
+    from app.analysis.hypotheses import hypothesis_builder
     os_config = get_os_config(req.target_os)
 
     # 确定 Fuzz 引擎
@@ -107,6 +126,11 @@ async def create_task(req: TaskCreate, db: AsyncSession = Depends(get_db)):
         target_family=req.target_family or os_config.family,
         target_kernel_version=req.target_kernel_version,
         scopes=json.dumps([s.value for s in req.scopes]),
+        mode=req.mode.value,
+        hypotheses=json.dumps(
+            [hypothesis_builder.normalize(h) for h in req.hypotheses],
+            ensure_ascii=False,
+        ),
         duration_hours=req.duration_hours,
         vm_count=req.vm_count,
         image_path=req.image_path or os_config.image_path,
@@ -114,6 +138,8 @@ async def create_task(req: TaskCreate, db: AsyncSession = Depends(get_db)):
         fuzz_engine=engine,
     )
     db.add(task)
+    await db.flush()
+    db.add(TaskTenant(task_id=task.id, tenant_id=tenant_id))
     await db.flush()
     await db.refresh(task)
 
@@ -131,24 +157,40 @@ async def list_tasks(
     limit: int = Query(50, le=100),
     offset: int = Query(0),
     db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
 ):
     """获取任务列表"""
-    query = select(Task)
+    query = (
+        select(Task)
+        .outerjoin(TaskTenant, Task.id == TaskTenant.task_id)
+        .where(_scope(tenant_id))
+    )
+    total_query = (
+        select(func.count())
+        .select_from(Task)
+        .outerjoin(TaskTenant, Task.id == TaskTenant.task_id)
+        .where(_scope(tenant_id))
+    )
+    running_query = (
+        select(func.count())
+        .select_from(Task)
+        .outerjoin(TaskTenant, Task.id == TaskTenant.task_id)
+        .where(_scope(tenant_id), Task.status == TaskStatus.RUNNING.value)
+    )
+    completed_query = (
+        select(func.count())
+        .select_from(Task)
+        .outerjoin(TaskTenant, Task.id == TaskTenant.task_id)
+        .where(_scope(tenant_id), Task.status == TaskStatus.COMPLETED.value)
+    )
     if status:
         query = query.where(Task.status == status)
+        total_query = total_query.where(Task.status == status)
     query = query.order_by(Task.created_at.desc())
 
-    total_query = select(func.count()).select_from(Task)
-    if status:
-        total_query = total_query.where(Task.status == status)
-
     total = (await db.execute(total_query)).scalar() or 0
-    running = (await db.execute(
-        select(func.count()).select_from(Task).where(Task.status == TaskStatus.RUNNING.value)
-    )).scalar() or 0
-    completed = (await db.execute(
-        select(func.count()).select_from(Task).where(Task.status == TaskStatus.COMPLETED.value)
-    )).scalar() or 0
+    running = (await db.execute(running_query)).scalar() or 0
+    completed = (await db.execute(completed_query)).scalar() or 0
 
     result = await db.execute(query.offset(offset).limit(limit))
     tasks = result.scalars().all()
@@ -162,20 +204,76 @@ async def list_tasks(
 
 
 @router.get("/{task_id}", response_model=TaskResponse)
-async def get_task(task_id: str, db: AsyncSession = Depends(get_db)):
+async def get_task(
+    task_id: str,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+):
     """获取单个任务详情"""
-    result = await db.execute(select(Task).where(Task.id == task_id))
-    task = result.scalar_one_or_none()
+    task = await _get_scoped_task(db, task_id, tenant_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     return task
 
 
+@router.get("/{task_id}/hypotheses")
+async def get_task_hypotheses(
+    task_id: str,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """获取任务的攻击假设"""
+    task = await _get_scoped_task(db, task_id, tenant_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {
+        "task_id": task.id,
+        "mode": task.mode,
+        "hypotheses": json.loads(task.hypotheses or "[]"),
+    }
+
+
+@router.post("/{task_id}/hypotheses")
+async def update_task_hypotheses(
+    task_id: str,
+    req: TaskHypothesesUpdate,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+):
+    """追加/替换任务的攻击假设（用于白/灰盒分析结果回填）"""
+    from app.analysis.hypotheses import hypothesis_builder
+
+    task = await _get_scoped_task(db, task_id, tenant_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    existing = json.loads(task.hypotheses or "[]")
+    incoming = [hypothesis_builder.normalize(h) for h in req.hypotheses]
+    if req.replace:
+        merged = hypothesis_builder.merge([], incoming)
+    else:
+        merged = hypothesis_builder.merge(existing, incoming)
+
+    if task.mode in ("graybox", "whitebox") and not merged:
+        raise HTTPException(
+            status_code=400,
+            detail="graybox/whitebox 任务至少需要一条假设",
+        )
+
+    task.hypotheses = json.dumps(merged, ensure_ascii=False)
+    await db.flush()
+    await db.refresh(task)
+    return {"task_id": task.id, "mode": task.mode, "hypotheses": merged}
+
+
 @router.post("/{task_id}/start")
-async def start_task(task_id: str, db: AsyncSession = Depends(get_db)):
+async def start_task(
+    task_id: str,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+):
     """启动或重启任务"""
-    result = await db.execute(select(Task).where(Task.id == task_id))
-    task = result.scalar_one_or_none()
+    task = await _get_scoped_task(db, task_id, tenant_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -186,10 +284,13 @@ async def start_task(task_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/{task_id}/stop")
-async def stop_task(task_id: str, db: AsyncSession = Depends(get_db)):
+async def stop_task(
+    task_id: str,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+):
     """停止任务"""
-    result = await db.execute(select(Task).where(Task.id == task_id))
-    task = result.scalar_one_or_none()
+    task = await _get_scoped_task(db, task_id, tenant_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -198,10 +299,13 @@ async def stop_task(task_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/{task_id}")
-async def delete_task(task_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_task(
+    task_id: str,
+    db: AsyncSession = Depends(get_db),
+    tenant_id: str = Depends(get_tenant_id),
+):
     """删除任务（先停止再删除）"""
-    result = await db.execute(select(Task).where(Task.id == task_id))
-    task = result.scalar_one_or_none()
+    task = await _get_scoped_task(db, task_id, tenant_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -209,6 +313,9 @@ async def delete_task(task_id: str, db: AsyncSession = Depends(get_db)):
     if task.status == TaskStatus.RUNNING.value:
         await harness.stop_task(task_id)
 
+    mapping = await db.get(TaskTenant, task_id)
+    if mapping:
+        await db.delete(mapping)
     await db.delete(task)
     await db.flush()
     return {"status": "deleted", "task_id": task_id}
